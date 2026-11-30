@@ -12,6 +12,8 @@ describe("TwitchChannel.parse", () => {
 		["https://www.twitch.tv/miracle_doto#profile-0", "miracle_doto"],
 		["https://player.twitch.tv/?channel=lotsofs", "lotsofs"],
 		["somechannel", "somechannel"],
+		["https://www.twitch.tv/vei", "vei"], // legacy 3-char login
+		["lck", "lck"],
 	])("accepts %s -> %s", (input, expected) => {
 		expect(TwitchChannel.parse(input).login).toBe(expected);
 	});

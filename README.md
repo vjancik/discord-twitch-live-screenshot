@@ -237,9 +237,11 @@ bun run dev               # start with --watch
 
 ## Docker
 
-The image embeds a statically-linked `ffmpeg` build (from
-[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)), so the container
-needs no system ffmpeg and works out of the box. It is downloaded in an isolated
+The image embeds a statically-linked `ffmpeg` release build (from
+[ffmpeg.martin-riedl.de](https://ffmpeg.martin-riedl.de)), so the container
+needs no system ffmpeg and works out of the box. The version and per-arch build
+ids are pinned via `ARG`s in the `Dockerfile`, and the download is verified
+against its published sha256. It is downloaded in an isolated
 build stage and copied to `/home/bun/.local/bin/ffmpeg`, which is on the
 runtime user's `PATH` — so the app's default `ffmpegPath` of `"ffmpeg"` resolves
 it with no `FFMPEG_PATH` override. Builds are multi-arch (`amd64` / `arm64`).

@@ -1,10 +1,12 @@
 import { InvalidChannelUrlError, UnsupportedTwitchUrlError } from "./errors";
 
 /**
- * Twitch login names: 4-25 chars, alphanumeric + underscore, case-insensitive.
+ * Twitch login names: alphanumeric + underscore, case-insensitive, up to 25
+ * chars. New accounts need at least 4 chars, but legacy 3-char logins (e.g.
+ * `vei`, `lck`) are still live channels, so the minimum here is 3.
  * Twitch lowercases logins internally, so we normalize on construction.
  */
-const LOGIN_PATTERN = /^[a-zA-Z0-9_]{4,25}$/;
+const LOGIN_PATTERN = /^[a-zA-Z0-9_]{3,25}$/;
 
 /**
  * Twitch hostnames we accept. `clips.twitch.tv` is intentionally excluded here;
