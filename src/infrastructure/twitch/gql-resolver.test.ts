@@ -88,6 +88,24 @@ describe("TwitchGqlResolver", () => {
 		});
 	});
 
+	test("announces every decodable codec so H.265/AV1 sources aren't withheld", async () => {
+		let usherUrl = "";
+		const base = stubFetch(
+			jsonResponse(200, VALID_TOKEN),
+			textResponse(200, MASTER_PLAYLIST),
+		);
+		const resolver = new TwitchGqlResolver(noopLogger, (async (
+			url: string,
+			init?: RequestInit,
+		) => {
+			if (url.includes("usher")) usherUrl = url;
+			return base(url, init);
+		}) as unknown as typeof fetch);
+		await resolver.resolve(channel);
+		const codecs = new URL(usherUrl).searchParams.get("supported_codecs");
+		expect(codecs?.split(",").sort()).toEqual(["av1", "h264", "h265"]);
+	});
+
 	test("source resolution succeeds even when metadata fetch fails", async () => {
 		const resolver = new TwitchGqlResolver(
 			noopLogger,

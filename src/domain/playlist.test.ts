@@ -47,12 +47,40 @@ describe("selectSourceVariant", () => {
 		expect(variant.resolution).toBe("1920x1080");
 	});
 
-	test("falls back to highest-bandwidth video when no chunked group exists", () => {
+	test("falls back to the best remaining video when no chunked group exists", () => {
 		const variants = parseMasterPlaylist(SAMPLE).filter(
 			(v) => v.groupId !== "chunked",
 		);
 		const variant = selectSourceVariant(variants);
 		expect(variant.resolution).toBe("1280x720");
+	});
+
+	// Bandwidths as seen live on a channel with an H.265 source.
+	const HEVC_1440 = {
+		url: "https://x/1440.m3u8",
+		bandwidth: 7_682_000,
+		resolution: "2560x1440",
+	};
+	const AVC_1080 = {
+		url: "https://x/1080.m3u8",
+		bandwidth: 8_043_000,
+		resolution: "1920x1080",
+	};
+
+	test("without a source, ranks resolution above bandwidth in any order", () => {
+		expect(selectSourceVariant([AVC_1080, HEVC_1440])).toBe(HEVC_1440);
+		expect(selectSourceVariant([HEVC_1440, AVC_1080])).toBe(HEVC_1440);
+	});
+
+	test("without a source, bandwidth breaks ties at equal resolution", () => {
+		const better = { ...AVC_1080, bandwidth: 9_000_000 };
+		expect(selectSourceVariant([AVC_1080, better])).toBe(better);
+		expect(selectSourceVariant([better, AVC_1080])).toBe(better);
+	});
+
+	test("the source wins even over a higher-resolution variant", () => {
+		const source = { ...AVC_1080, groupId: "chunked" };
+		expect(selectSourceVariant([HEVC_1440, source])).toBe(source);
 	});
 
 	test("excludes audio-only variants from selection", () => {

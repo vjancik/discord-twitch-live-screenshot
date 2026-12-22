@@ -104,7 +104,11 @@ from an **eligible region**; otherwise the bot captures the best quality offered
 - **`PROXY_URL`** — an `http://` or `https://` proxy (credentials allowed) in an
   eligible region. Only needed if the bot's own region is geo-blocked.
 
-Both apply **only to the access-token request**. The playlist, metadata, and
+The bot also announces H.265 and AV1 support alongside H.264. Many 1440p sources
+are H.265 only, and Twitch otherwise silently serves the best H.264 version
+(usually 1080p). No configuration is needed for this.
+
+Both env vars apply **only to the access-token request**. The playlist, metadata, and
 ffmpeg traffic stays direct, so almost no bandwidth goes through the proxy. (Note
 that ffmpeg silently ignores `https://` proxies.)
 
@@ -209,7 +213,7 @@ rest of the bot is unaffected.
 
 - [Bun](https://bun.com)
 - **ffmpeg** on `PATH` (or set `FFMPEG_PATH`). This is a required system dependency —
-  decoding H.264 HLS segments to an image is exactly what ffmpeg is for.
+  decoding H.264/H.265/AV1 HLS segments to an image is exactly what ffmpeg is for.
 
 ## Setup
 

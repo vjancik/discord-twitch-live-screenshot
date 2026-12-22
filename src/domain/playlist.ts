@@ -4,7 +4,7 @@ import { RetrievalError } from "./errors";
 export interface StreamVariant {
 	/** Direct URL to the variant's media playlist. */
 	url: string;
-	/** Advertised bandwidth in bits/s; used to rank quality. */
+	/** Advertised bandwidth in bits/s; breaks ties between equal resolutions. */
 	bandwidth: number;
 	/** `WxH` resolution if present (audio-only variants have none). */
 	resolution?: string;
@@ -90,11 +90,28 @@ export function hasAdBreak(mediaPlaylist: string): boolean {
 	return mediaPlaylist.includes(STITCHED_AD_CLASS);
 }
 
+/** Total pixels of a `WxH` resolution; 0 when absent or malformed. */
+function pixelCount(resolution: string | undefined): number {
+	const match = resolution?.match(/^(\d+)x(\d+)$/);
+	return match ? Number(match[1]) * Number(match[2]) : 0;
+}
+
+/**
+ * Whether `a` outranks `b`: more pixels first, then higher bandwidth. Bandwidth
+ * alone misranks mixed codecs, as H.265/AV1 need less of it for equal quality
+ * (seen live: 1440p H.265 at a lower bitrate than 1080p H.264).
+ */
+function isBetterVariant(a: StreamVariant, b: StreamVariant): boolean {
+	const pixelDelta = pixelCount(a.resolution) - pixelCount(b.resolution);
+	return pixelDelta !== 0 ? pixelDelta > 0 : a.bandwidth > b.bandwidth;
+}
+
 /**
  * Select the best video variant for a source-quality screenshot.
  *
  * Prefers the `chunked` group (Twitch's source/passthrough ingest), falling
- * back to the highest-bandwidth non-audio variant. Audio-only variants (no
+ * back to the highest-resolution non-audio variant (bandwidth breaks ties),
+ * regardless of codec. Audio-only variants (no
  * resolution) are excluded.
  *
  * @throws {RetrievalError} if no video variant is available.
@@ -109,7 +126,7 @@ export function selectSourceVariant(variants: StreamVariant[]): StreamVariant {
 	if (chunked) return chunked;
 
 	const best = pool.reduce<StreamVariant | null>(
-		(acc, v) => (acc === null || v.bandwidth > acc.bandwidth ? v : acc),
+		(acc, v) => (acc === null || isBetterVariant(v, acc) ? v : acc),
 		null,
 	);
 

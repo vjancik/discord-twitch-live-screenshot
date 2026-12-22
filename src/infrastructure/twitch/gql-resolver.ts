@@ -27,6 +27,13 @@ const GQL_ENDPOINT = "https://gql.twitch.tv/gql";
 const USHER_BASE = "https://usher.ttvnw.net/api/channel/hls";
 
 /**
+ * Codecs announced to usher; all are decodable by the bundled ffmpeg. Twitch
+ * silently withholds variants in codecs not listed here. Many 1440p sources are
+ * H.265 with H.264 only from 1080p down, so "h264" alone would cap quality.
+ */
+const SUPPORTED_CODECS = "av1,h265,h264";
+
+/**
  * A desktop browser UA. Twitch began requiring a non-default UA on the access
  * token request (streamlink#6574); we mirror that here.
  */
@@ -350,7 +357,7 @@ export class TwitchGqlResolver implements StreamResolver {
 			platform: "web",
 			player: "twitchweb",
 			playlist_include_framerate: "true",
-			supported_codecs: "h264",
+			supported_codecs: SUPPORTED_CODECS,
 			sig: token.signature,
 			token: token.value,
 		});
