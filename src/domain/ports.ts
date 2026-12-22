@@ -14,12 +14,26 @@ export interface StreamMetadata {
 	viewersCount?: number;
 }
 
+/**
+ * Why the privileged (login and/or proxy) access that unlocks 1440p+ was not
+ * used, forcing an anonymous fallback. Posted to the audit channel, so it must
+ * never carry secrets such as the login or proxy address.
+ */
+export interface AccessFallback {
+	/** The component at fault; `unknown` when it can't be pinned on either. */
+	culprit: "login" | "proxy" | "unknown";
+	/** Short, secret-free explanation. */
+	message: string;
+}
+
 /** A resolved live channel: the HLS source URL plus any best-effort metadata. */
 export interface ResolvedStream {
 	/** The source-quality media playlist URL for the live channel. */
 	sourceUrl: string;
 	/** Decorative broadcast metadata; undefined if the metadata fetch failed. */
 	metadata?: StreamMetadata;
+	/** Set when privileged access was configured but failed; quality may be capped. */
+	accessFallback?: AccessFallback;
 }
 
 /**
@@ -86,6 +100,12 @@ export interface AuditLogger {
 	}): Promise<void>;
 	/** Retrieval succeeded after a prior failure — the contract is working again. */
 	reportRecovery(detail: { channel: string }): Promise<void>;
+	/** The configured login/proxy failed; captures continue at capped quality. */
+	reportAccessDegraded(
+		detail: { channel: string } & AccessFallback,
+	): Promise<void>;
+	/** The configured login/proxy works again after a reported degradation. */
+	reportAccessRestored(detail: { channel: string }): Promise<void>;
 }
 
 /** Minimal structured logger surface, decoupled from the concrete logging library. */

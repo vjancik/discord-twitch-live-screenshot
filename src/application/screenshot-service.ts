@@ -1,5 +1,6 @@
 import { AuthFailureError, ChannelOfflineError } from "../domain/errors";
 import type {
+	AccessFallback,
 	AuditLogger,
 	FrameGrabber,
 	Logger,
@@ -41,9 +42,14 @@ export type CaptureResult =
  * rare and indicate Twitch changed the contract rather than a transient hiccup;
  * when one occurs it is audited, and the first success afterwards is audited as
  * a recovery. There is intentionally no periodic probe — see README.
+ *
+ * The optional login/proxy that unlocks 1440p+ is tracked the same way, but
+ * separately: its failure only degrades quality, not the capture itself.
  */
 export class ScreenshotService implements ScreenshotCapturer {
 	private authHealthy = true;
+	/** Culprit of the last reported login/proxy degradation; undefined if healthy. */
+	private degradedBy?: AccessFallback["culprit"];
 
 	constructor(
 		private readonly resolver: StreamResolver,
@@ -67,7 +73,9 @@ export class ScreenshotService implements ScreenshotCapturer {
 	async capture(channel: TwitchChannel): Promise<CaptureResult> {
 		const log = this.logger.child({ channel: channel.login });
 		try {
-			const { sourceUrl, metadata } = await this.resolver.resolve(channel);
+			const { sourceUrl, metadata, accessFallback } =
+				await this.resolver.resolve(channel);
+			await this.trackAccess(channel, accessFallback);
 
 			if (await this.resolver.checkAdBreak(sourceUrl)) {
 				log.info("Commercial break in progress; reporting without a frame");
@@ -113,6 +121,27 @@ export class ScreenshotService implements ScreenshotCapturer {
 
 		log.error({ err }, "Screenshot retrieval failed");
 		return { status: "error", channel: channel.login };
+	}
+
+	/**
+	 * Audit login/proxy health on transitions only (broken, different culprit,
+	 * restored), so a lasting outage posts once instead of on every capture.
+	 */
+	private async trackAccess(
+		channel: TwitchChannel,
+		fallback: AccessFallback | undefined,
+	): Promise<void> {
+		if (fallback?.culprit === this.degradedBy) return;
+		// Update before awaiting so concurrent captures don't report twice.
+		this.degradedBy = fallback?.culprit;
+		if (fallback === undefined) {
+			await this.audit.reportAccessRestored({ channel: channel.login });
+		} else {
+			await this.audit.reportAccessDegraded({
+				channel: channel.login,
+				...fallback,
+			});
+		}
 	}
 
 	/** Record a healthy contract, emitting a one-shot recovery audit on transition. */

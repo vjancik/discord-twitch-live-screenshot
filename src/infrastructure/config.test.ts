@@ -8,6 +8,8 @@ const TOUCHED = [
 	"AUDIT_CHANNEL",
 	"RATE_LIMIT_PER_USER",
 	"RATE_LIMIT_PER_CHANNEL",
+	"TWITCH_AUTH_TOKEN",
+	"PROXY_URL",
 ] as const;
 
 let saved: Record<string, string | undefined>;
@@ -18,8 +20,11 @@ beforeEach(() => {
 	process.env.DISCORD_TOKEN = "token";
 	process.env.DISCORD_APP_ID = "app";
 	process.env.AUDIT_CHANNEL = "audit";
-	process.env.RATE_LIMIT_PER_USER = undefined;
-	process.env.RATE_LIMIT_PER_CHANNEL = undefined;
+	// Bun auto-loads .env; keep the developer's real secrets out of the tests.
+	delete process.env.TWITCH_AUTH_TOKEN;
+	delete process.env.PROXY_URL;
+	delete process.env.RATE_LIMIT_PER_USER;
+	delete process.env.RATE_LIMIT_PER_CHANNEL;
 });
 
 afterEach(() => {
@@ -65,5 +70,41 @@ describe("loadConfig rate-limit windows", () => {
 	test("rejects non-numeric values", () => {
 		process.env.RATE_LIMIT_PER_CHANNEL = "soon";
 		expect(() => loadConfig()).toThrow(ConfigError);
+	});
+});
+
+describe("loadConfig high-quality source access", () => {
+	test("both settings are optional", () => {
+		const config = loadConfig();
+		expect(config.twitchAuthToken).toBeUndefined();
+		expect(config.proxyUrl).toBeUndefined();
+	});
+
+	test("treats blank values as unset", () => {
+		process.env.TWITCH_AUTH_TOKEN = " ";
+		process.env.PROXY_URL = "";
+		const config = loadConfig();
+		expect(config.twitchAuthToken).toBeUndefined();
+		expect(config.proxyUrl).toBeUndefined();
+	});
+
+	test("accepts an https proxy with credentials", () => {
+		process.env.PROXY_URL = "https://user:pass@proxy.example:8443";
+		expect(loadConfig().proxyUrl).toBe("https://user:pass@proxy.example:8443");
+	});
+
+	test.each([
+		"user:hunter2@proxy.example",
+		"socks5://user:hunter2@proxy:1080",
+	])("rejects a non-http(s) proxy without echoing it", (value) => {
+		process.env.PROXY_URL = value;
+		let error: unknown;
+		try {
+			loadConfig();
+		} catch (err) {
+			error = err;
+		}
+		expect(error).toBeInstanceOf(ConfigError);
+		expect(String(error)).not.toContain("hunter2");
 	});
 });

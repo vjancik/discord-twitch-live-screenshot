@@ -9,6 +9,7 @@ import {
 	selectSourceVariant,
 } from "../../domain/playlist";
 import type {
+	AccessFallback,
 	Logger,
 	ResolvedStream,
 	StreamMetadata,
@@ -78,6 +79,27 @@ interface MetadataResponse {
 	};
 }
 
+/**
+ * Timeout for the privileged token request, so a hung proxy degrades to the
+ * anonymous fallback instead of stalling the capture.
+ */
+const PRIVILEGED_TIMEOUT_MS = 8_000;
+
+/**
+ * Optional credentials that lift Twitch's quality cap on the access token.
+ *
+ * Twitch decides the maximum resolution when it signs the token: 1440p and up
+ * require a logged-in account AND a client IP in an eligible region. Later
+ * requests (usher, media playlist, segments) honor the signed token wherever
+ * they come from, so only the token request uses these.
+ */
+interface TokenRequestAccess {
+	/** Twitch `auth-token` cookie value. Grants full account access: never log. */
+	authToken?: string;
+	/** HTTP(S) proxy URL, possibly containing credentials: never log. */
+	proxyUrl?: string;
+}
+
 /** Substrings in a usher error body that mean "channel is simply not live". */
 const OFFLINE_MARKERS = [
 	"transcode does not exist",
@@ -88,18 +110,23 @@ const OFFLINE_MARKERS = [
 /**
  * {@link StreamResolver} implementation using Twitch's anonymous GQL +
  * usher.ttvnw.net negotiation. Pure `fetch`; no third-party SDK.
+ *
+ * When {@link TokenRequestAccess} is supplied, the access token is requested
+ * with it first to unlock higher source qualities, falling back to the plain
+ * anonymous request if that fails.
  */
 export class TwitchGqlResolver implements StreamResolver {
 	constructor(
 		private readonly logger: Logger,
 		private readonly fetchImpl: typeof fetch = fetch,
+		private readonly tokenAccess: TokenRequestAccess = {},
 	) {}
 
 	async resolve(channel: TwitchChannel): Promise<ResolvedStream> {
 		// Fetch the signed token and the decorative metadata concurrently; both are
 		// independent POSTs to the same GQL endpoint, so the metadata costs ~0 added
 		// latency. Metadata is best-effort and never blocks the source resolution.
-		const [token, metadata] = await Promise.all([
+		const [{ token, accessFallback }, metadata] = await Promise.all([
 			this.fetchAccessToken(channel),
 			this.fetchStreamMetadata(channel),
 		]);
@@ -113,7 +140,7 @@ export class TwitchGqlResolver implements StreamResolver {
 			},
 			"Selected source variant",
 		);
-		return { sourceUrl: variant.url, metadata };
+		return { sourceUrl: variant.url, metadata, accessFallback };
 	}
 
 	async checkAdBreak(sourceUrl: string): Promise<boolean> {
@@ -122,9 +149,10 @@ export class TwitchGqlResolver implements StreamResolver {
 			// playlist URL is otherwise served from cache for its target duration.
 			const url = new URL(sourceUrl);
 			url.searchParams.set("_", String(Date.now()));
-			const res = await this.fetchImpl(url.toString(), {
-				headers: { "User-Agent": USER_AGENT },
-			});
+			// Deliberately no browser User-Agent: this is the session's first media
+			// playlist request, and for logged-in tokens a browser UA here makes
+			// Twitch stitch a 30s preroll into the session. Verified live.
+			const res = await this.fetchImpl(url.toString());
 			if (!res.ok) return false;
 			return hasAdBreak(await res.text());
 		} catch (err) {
@@ -184,9 +212,47 @@ export class TwitchGqlResolver implements StreamResolver {
 		}
 	}
 
-	/** POST the inline GQL query and extract the signed token. */
+	/**
+	 * Obtain a playback token, preferring the privileged request when configured.
+	 *
+	 * An expired login or a broken proxy must only cost quality, not the
+	 * screenshot, so any privileged failure is retried anonymously and directly.
+	 * The reason is returned so the caller can report the degradation.
+	 */
 	private async fetchAccessToken(
 		channel: TwitchChannel,
+	): Promise<{ token: PlaybackAccessToken; accessFallback?: AccessFallback }> {
+		const { authToken, proxyUrl } = this.tokenAccess;
+		if (authToken === undefined && proxyUrl === undefined) {
+			return { token: await this.requestAccessToken(channel) };
+		}
+		try {
+			const token = await this.requestAccessToken(channel, {
+				headers: authToken ? { Authorization: `OAuth ${authToken}` } : {},
+				proxy: proxyUrl,
+				signal: AbortSignal.timeout(PRIVILEGED_TIMEOUT_MS),
+			});
+			return { token };
+		} catch (err) {
+			this.logger.warn(
+				{ channel: channel.login, err },
+				"Privileged Twitch token request failed; falling back to anonymous (quality may be capped). Check TWITCH_AUTH_TOKEN and PROXY_URL",
+			);
+			return {
+				token: await this.requestAccessToken(channel),
+				accessFallback: describeFallback(err, this.tokenAccess),
+			};
+		}
+	}
+
+	/** POST the inline GQL query and extract the signed token. */
+	private async requestAccessToken(
+		channel: TwitchChannel,
+		privileged: {
+			headers?: Record<string, string>;
+			proxy?: string;
+			signal?: AbortSignal;
+		} = {},
 	): Promise<PlaybackAccessToken> {
 		const body = {
 			operationName: "PlaybackAccessToken_Template",
@@ -207,11 +273,13 @@ export class TwitchGqlResolver implements StreamResolver {
 		let res: Response;
 		try {
 			res = await this.fetchImpl(GQL_ENDPOINT, {
+				...privileged,
 				method: "POST",
 				headers: {
 					"Client-ID": CLIENT_ID,
 					"Content-Type": "text/plain;charset=UTF-8",
 					"User-Agent": USER_AGENT,
+					...privileged.headers,
 				},
 				body: JSON.stringify(body),
 			});
@@ -221,10 +289,10 @@ export class TwitchGqlResolver implements StreamResolver {
 			});
 		}
 
-		// 401/403 (or other non-OK) from GQL itself means the anonymous contract
-		// was rejected — audit-worthy.
+		// 401/403 from GQL itself means the request's contract (or, for a privileged
+		// request, its login) was rejected — audit-worthy if it reaches the caller.
 		if (res.status === 401 || res.status === 403) {
-			throw new AuthFailureError("Twitch GQL rejected the anonymous request", {
+			throw new AuthFailureError("Twitch GQL rejected the token request", {
 				stage: "gql",
 				status: res.status,
 				body: (await safeText(res)).slice(0, 500),
@@ -331,6 +399,48 @@ export class TwitchGqlResolver implements StreamResolver {
 			`Twitch usher returned HTTP ${res.status}: ${text.slice(0, 200)}`,
 		);
 	}
+}
+
+/**
+ * Attribute a failed privileged token request to the login or the proxy.
+ *
+ * Only meaningful once the anonymous, direct retry has succeeded: that rules out
+ * Twitch itself being down, so a network-level failure points at the proxy.
+ */
+function describeFallback(
+	err: unknown,
+	access: TokenRequestAccess,
+): AccessFallback {
+	if (
+		err instanceof AuthFailureError &&
+		err.detail.status === 401 &&
+		access.authToken !== undefined
+	) {
+		return {
+			culprit: "login",
+			message: "Twitch rejected the login (HTTP 401)",
+		};
+	}
+	const cause = err instanceof RetrievalError ? err.cause : undefined;
+	if (cause !== undefined && access.proxyUrl !== undefined) {
+		return {
+			culprit: "proxy",
+			message: `Request through the proxy failed (${errorCode(cause)})`,
+		};
+	}
+	return {
+		culprit: "unknown",
+		message: err instanceof Error ? err.message : "Unknown error",
+	};
+}
+
+/**
+ * Identify an error by code or name only. Network error *messages* can contain
+ * the proxy hostname, which must not reach the audit channel.
+ */
+function errorCode(err: unknown): string {
+	if (!(err instanceof Error)) return "unknown error";
+	return "code" in err && typeof err.code === "string" ? err.code : err.name;
 }
 
 /** Read a response body as text without throwing. */

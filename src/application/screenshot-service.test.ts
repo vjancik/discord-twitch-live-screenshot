@@ -5,6 +5,7 @@ import {
 	RetrievalError,
 } from "../domain/errors";
 import type {
+	AccessFallback,
 	AuditLogger,
 	FrameGrabber,
 	Logger,
@@ -44,6 +45,8 @@ function build(overrides: {
 	const audit: AuditLogger = {
 		reportAuthFailure: mock(async () => {}),
 		reportRecovery: mock(async () => {}),
+		reportAccessDegraded: mock(async () => {}),
+		reportAccessRestored: mock(async () => {}),
 	};
 	const service = new ScreenshotService(resolver, grabber, audit, noopLogger);
 	return { service, audit, grabber };
@@ -168,5 +171,68 @@ describe("ScreenshotService.capture", () => {
 		mode = "offline";
 		await service.capture(channel); // offline but contract works -> recovery
 		expect(audit.reportRecovery).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("ScreenshotService login/proxy auditing", () => {
+	const LOGIN: AccessFallback = { culprit: "login", message: "rejected" };
+	const PROXY: AccessFallback = { culprit: "proxy", message: "unreachable" };
+
+	/** Run one capture per entry, with the resolver reporting that fallback. */
+	async function captureSequence(
+		sequence: Array<AccessFallback | "offline" | undefined>,
+	) {
+		const pending = [...sequence];
+		const { service, audit } = build({
+			resolve: async () => {
+				const next = pending.shift();
+				if (next === "offline") throw new ChannelOfflineError("somechannel");
+				return {
+					sourceUrl: "https://example/source.m3u8",
+					accessFallback: next,
+				};
+			},
+		});
+		const statuses: string[] = [];
+		for (const _ of sequence) {
+			statuses.push((await service.capture(channel)).status);
+		}
+		return { audit, statuses };
+	}
+
+	test("stays silent while access is healthy", async () => {
+		const { audit } = await captureSequence([undefined, undefined]);
+		expect(audit.reportAccessDegraded).not.toHaveBeenCalled();
+		expect(audit.reportAccessRestored).not.toHaveBeenCalled();
+	});
+
+	test("still captures, and reports a lasting failure and its recovery once", async () => {
+		const { audit, statuses } = await captureSequence([
+			LOGIN,
+			LOGIN,
+			undefined,
+			undefined,
+		]);
+		expect(statuses).toEqual(["ok", "ok", "ok", "ok"]);
+		expect(audit.reportAccessDegraded).toHaveBeenCalledTimes(1);
+		expect(audit.reportAccessDegraded).toHaveBeenCalledWith({
+			channel: "somechannel",
+			...LOGIN,
+		});
+		expect(audit.reportAccessRestored).toHaveBeenCalledTimes(1);
+		// Degraded quality is not an auth-contract failure.
+		expect(audit.reportAuthFailure).not.toHaveBeenCalled();
+	});
+
+	test("reports again when the culprit changes", async () => {
+		const { audit } = await captureSequence([PROXY, LOGIN]);
+		expect(audit.reportAccessDegraded).toHaveBeenCalledTimes(2);
+		expect(audit.reportAccessRestored).not.toHaveBeenCalled();
+	});
+
+	test("an offline channel does not count as a recovery", async () => {
+		const { audit } = await captureSequence([PROXY, "offline", PROXY]);
+		expect(audit.reportAccessDegraded).toHaveBeenCalledTimes(1);
+		expect(audit.reportAccessRestored).not.toHaveBeenCalled();
 	});
 });

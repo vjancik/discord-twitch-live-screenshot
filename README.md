@@ -92,6 +92,27 @@ references in `external_projects/`:
 - `external_projects/yt-dlp/yt_dlp/extractor/twitch.py` (`_download_access_token`)
 - `external_projects/streamlink/src/streamlink/plugins/twitch.py` (`TwitchAPI.access_token`)
 
+### 1440p+ sources
+
+Twitch caps the resolution when it signs the access token. Sources above 1080p
+are withheld unless the token request comes from a **logged-in account** *and*
+from an **eligible region**; otherwise the bot captures the best quality offered
+(often a 720p or 1080p transcode). Two optional env vars lift the cap:
+
+- **`TWITCH_AUTH_TOKEN`** — the `auth-token` cookie of a logged-in twitch.tv
+  session. It grants **full access to that account**, so use a throwaway one.
+- **`PROXY_URL`** — an `http://` or `https://` proxy (credentials allowed) in an
+  eligible region. Only needed if the bot's own region is geo-blocked.
+
+Both apply **only to the access-token request**. The playlist, metadata, and
+ffmpeg traffic stays direct, so almost no bandwidth goes through the proxy. (Note
+that ffmpeg silently ignores `https://` proxies.)
+
+If that request fails (expired login, proxy down, 8s timeout), the bot logs a
+warning and retries anonymously without the proxy, so only quality is lost. The
+failure is posted to `AUDIT_CHANNEL` once, naming the login or the proxy, and
+again when it recovers. It is detected on the next capture, not by polling.
+
 ### Rate limiting
 
 Two independent fixed-window throttles, both enforced **per invocation** before
@@ -199,6 +220,7 @@ cp .env.example .env   # then fill in the values
 
 Required env vars (see `.env.example`): `DISCORD_TOKEN`, `DISCORD_APP_ID`,
 `AUDIT_CHANNEL`. Optional: `DEV_GUILD_ID`, `LOG_LEVEL`, `FFMPEG_PATH`,
+`TWITCH_AUTH_TOKEN` / `PROXY_URL` (see [1440p+ sources](#1440p-sources)),
 `SUPPRESS_EMBEDS` (see [Embed suppression](#embed-suppression)),
 `RATE_LIMIT_PER_USER` / `RATE_LIMIT_PER_CHANNEL` (see
 [Rate limiting](#rate-limiting)). Bun loads `.env` automatically.

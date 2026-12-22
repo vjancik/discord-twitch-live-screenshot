@@ -34,6 +34,13 @@ export class FfmpegFrameGrabber implements FrameGrabber {
 			"1",
 			"-c:v",
 			"png",
+			// Still lossless: these only trade encode time for file size. Versus
+			// ffmpeg's defaults, a 1440p capture is ~0.55s faster and ~8% larger.
+			// Level 0 saves little more, but its ~11MB can exceed Discord's limit.
+			"-compression_level",
+			"1",
+			"-pred",
+			"up",
 			"-f",
 			"image2pipe",
 			"pipe:1",

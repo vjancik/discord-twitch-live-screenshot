@@ -29,7 +29,10 @@ async function main(): Promise<void> {
 		process.exit(1);
 	});
 
-	const resolver = new TwitchGqlResolver(logger);
+	const resolver = new TwitchGqlResolver(logger, fetch, {
+		authToken: config.twitchAuthToken,
+		proxyUrl: config.proxyUrl,
+	});
 	const grabber = new FfmpegFrameGrabber(logger, config.ffmpegPath);
 
 	// The bot owns the Discord client; the audit logger reuses that same

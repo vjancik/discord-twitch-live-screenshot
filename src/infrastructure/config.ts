@@ -18,6 +18,16 @@ export interface Config {
 	/** ffmpeg binary path/name. */
 	ffmpegPath: string;
 	/**
+	 * Optional Twitch `auth-token` cookie value, sent with the playback-token
+	 * request to unlock 1440p+ sources. Secret: grants full account access.
+	 */
+	twitchAuthToken?: string;
+	/**
+	 * Optional HTTP(S) proxy URL for the playback-token request only, for hosts in
+	 * regions where Twitch geo-blocks 1440p+. Secret: may embed credentials.
+	 */
+	proxyUrl?: string;
+	/**
 	 * When true, suppress the native auto-unfurl embed on a user's message after
 	 * we successfully post a screenshot for a Twitch channel it links to.
 	 * Requires the bot to have "Manage Messages" in the channel.
@@ -79,6 +89,24 @@ function positiveIntEnv(name: string, fallback: number): number {
 }
 
 /**
+ * Parse an optional HTTP(S) proxy URL. The value may embed credentials, so it is
+ * deliberately left out of the error message.
+ *
+ * @throws {ConfigError} when the value is present but not an http(s) URL.
+ */
+function proxyUrlEnv(name: string): string | undefined {
+	const raw = process.env[name]?.trim();
+	if (raw === undefined || raw === "") return undefined;
+	const protocol = URL.canParse(raw) ? new URL(raw).protocol : undefined;
+	if (protocol !== "http:" && protocol !== "https:") {
+		throw new ConfigError(
+			`Invalid value for ${name} (expected an http:// or https:// URL)`,
+		);
+	}
+	return raw;
+}
+
+/**
  * Load and validate configuration from the environment.
  *
  * Bun loads `.env` automatically, so no dotenv import is needed.
@@ -93,6 +121,8 @@ export function loadConfig(): Config {
 		devGuildId: process.env.DEV_GUILD_ID?.trim() || undefined,
 		logLevel: process.env.LOG_LEVEL?.trim() || "info",
 		ffmpegPath: process.env.FFMPEG_PATH?.trim() || "ffmpeg",
+		twitchAuthToken: process.env.TWITCH_AUTH_TOKEN?.trim() || undefined,
+		proxyUrl: proxyUrlEnv("PROXY_URL"),
 		suppressEmbeds: booleanEnv("SUPPRESS_EMBEDS", false),
 		rateLimitPerChannelSeconds: positiveIntEnv("RATE_LIMIT_PER_CHANNEL", 60),
 		rateLimitPerUserSeconds: positiveIntEnv("RATE_LIMIT_PER_USER", 60),

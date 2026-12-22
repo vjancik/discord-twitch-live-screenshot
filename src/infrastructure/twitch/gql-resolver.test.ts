@@ -240,6 +240,19 @@ describe("TwitchGqlResolver.checkAdBreak", () => {
 		expect(await resolver.checkAdBreak("https://x/source.m3u8")).toBe(false);
 	});
 
+	test("sends no browser User-Agent (it triggers a preroll when logged in)", async () => {
+		let headers: Headers | undefined;
+		const resolver = new TwitchGqlResolver(noopLogger, (async (
+			_url: string,
+			init?: RequestInit,
+		) => {
+			headers = new Headers(init?.headers);
+			return textResponse(200, CLEAN);
+		}) as unknown as typeof fetch);
+		await resolver.checkAdBreak("https://x/source.m3u8");
+		expect(headers?.has("User-Agent")).toBe(false);
+	});
+
 	test("cache-busts the playlist url with a query param", async () => {
 		let seenUrl = "";
 		const resolver = new TwitchGqlResolver(noopLogger, (async (u: string) => {
@@ -248,5 +261,122 @@ describe("TwitchGqlResolver.checkAdBreak", () => {
 		}) as unknown as typeof fetch);
 		await resolver.checkAdBreak("https://x/source.m3u8");
 		expect(seenUrl).toMatch(/[?&]_=\d+/);
+	});
+});
+
+describe("TwitchGqlResolver privileged token request", () => {
+	const ACCESS = {
+		authToken: "secret-login",
+		proxyUrl: "https://user:pass@proxy.example:8443",
+	};
+
+	interface SeenRequest {
+		kind: "token" | "metadata" | "usher";
+		authorization: string | null;
+		proxy: unknown;
+	}
+
+	/**
+	 * Records the login/proxy used per request. `onPrivileged` answers token
+	 * requests that carry a login or proxy; anonymous ones always succeed.
+	 */
+	function recordingFetch(onPrivileged: () => Response) {
+		const seen: SeenRequest[] = [];
+		const impl = (async (url: string, init?: BunFetchRequestInit) => {
+			const kind = !url.includes("gql.twitch.tv")
+				? "usher"
+				: isTokenRequest(init)
+					? "token"
+					: "metadata";
+			const authorization = new Headers(init?.headers).get("Authorization");
+			seen.push({ kind, authorization, proxy: init?.proxy });
+			if (kind === "usher") return textResponse(200, MASTER_PLAYLIST);
+			if (kind === "metadata") return jsonResponse(200, METADATA);
+			return authorization !== null || init?.proxy !== undefined
+				? onPrivileged()
+				: jsonResponse(200, VALID_TOKEN);
+		}) as unknown as typeof fetch;
+		return { impl, seen };
+	}
+
+	test("sends login and proxy on the token request only", async () => {
+		const { impl, seen } = recordingFetch(() => jsonResponse(200, VALID_TOKEN));
+		const result = await new TwitchGqlResolver(
+			noopLogger,
+			impl,
+			ACCESS,
+		).resolve(channel);
+
+		expect(result.accessFallback).toBeUndefined();
+		expect(seen.filter((r) => r.kind === "token")).toEqual([
+			{
+				kind: "token",
+				authorization: "OAuth secret-login",
+				proxy: ACCESS.proxyUrl,
+			},
+		]);
+		const others = seen.filter((r) => r.kind !== "token");
+		expect(others).toHaveLength(2);
+		for (const r of others) {
+			expect(r.authorization).toBeNull();
+			expect(r.proxy).toBeUndefined();
+		}
+	});
+
+	test("stays anonymous and direct when nothing is configured", async () => {
+		const { impl, seen } = recordingFetch(() => textResponse(500, "unused"));
+		await new TwitchGqlResolver(noopLogger, impl).resolve(channel);
+		expect(seen.filter((r) => r.kind === "token")).toEqual([
+			{ kind: "token", authorization: null, proxy: undefined },
+		]);
+	});
+
+	test.each([
+		[
+			"rejected login",
+			() => jsonResponse(401, { error: "Unauthorized" }),
+			{ culprit: "login", message: "Twitch rejected the login (HTTP 401)" },
+		],
+		[
+			// The message names the proxy host; only the code may be passed on.
+			"unreachable proxy",
+			() => {
+				throw Object.assign(new Error("ENOTFOUND proxy.example"), {
+					code: "ENOTFOUND",
+				});
+			},
+			{
+				culprit: "proxy",
+				message: "Request through the proxy failed (ENOTFOUND)",
+			},
+		],
+		[
+			"unattributable error",
+			() => textResponse(500, "boom"),
+			{ culprit: "unknown", message: "Twitch GQL returned HTTP 500" },
+		],
+	] as const)("falls back to anonymous and reports %s", async (_, onPrivileged, accessFallback) => {
+		const warnings: string[] = [];
+		const logger: Logger = {
+			...noopLogger,
+			warn(_obj: object | string, msg?: string) {
+				warnings.push(msg ?? "");
+			},
+		};
+		const { impl, seen } = recordingFetch(onPrivileged);
+		const result = await new TwitchGqlResolver(logger, impl, ACCESS).resolve(
+			channel,
+		);
+
+		expect(result.sourceUrl).toBe("https://example.ttvnw.net/source.m3u8");
+		expect(result.accessFallback).toEqual(accessFallback);
+		expect(warnings).toHaveLength(1);
+		const tokenRequests = seen.filter((r) => r.kind === "token");
+		expect(tokenRequests).toHaveLength(2);
+		expect(tokenRequests[1]).toEqual({
+			kind: "token",
+			authorization: null,
+			proxy: undefined,
+		});
 	});
 });
